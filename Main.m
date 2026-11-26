@@ -1,80 +1,164 @@
 clear; clc; close all;
 
 % Parameters
-B = 12;
+B = 6;
 K = 8;
 A = 0.9;
-Fs = 100e6;
-Tc = 100e-6;
+Fs = 4e9;
+T = 100e-6;
 f0 = 1e6;
 f1 = 2e6;
+S = (f1-f0)/T;
 
-t = (0:round(Fs*Tc)-1)'/Fs;
-N = length(t);
-S = (f1-f0)/Tc;
-phi = 2*pi*(0:K-1)/K;
+L = 2^20;
+M = 401;
+fTarget = 9.5e6;
+
 step = 2/2^B;
+phi = 2*pi*(0:K-1)/K;
 
-% FMCW chirp phase
+t = (0:round(Fs*T)-1)'/Fs;
+N = length(t);
 psi = 2*pi*(f0*t + 0.5*S*t.^2);
 
-% Generate DAC quantization errors
+tic;
+
+% Simulate quantization error
+fprintf('Simulating quantization error...\n');
+
 q = zeros(N,K);
 
 for k = 1:K
     x = A*sin(psi + phi(k));
-    xq = step*round(x/step);
-    q(:,k) = xq-x;
+    q(:,k) = step*round(x/step)-x;
+
+    fprintf('Phase %d/%d completed\n',k,K);
 end
 
-% Phase compensation and coherent averaging
-qAvg = real(mean(hilbert(q).*exp(-1j*phi),2));
+% FFT and phase compensation
+fprintf('Computing FFT...\n');
 
-% Metrics
-rms1 = sqrt(mean(q(:,1).^2));
-rmsK = sqrt(mean(qAvg.^2));
+E = fft(q)/Fs;
+E1 = E(:,1);
+EK = mean(E.*exp(-1j*phi),2);
 
-suppression = 20*log10(rms1/rmsK);
+f = (0:N-1)'*Fs/N;
+idx = f >= 9.2e6 & f <= 9.8e6;
 
-sqnr1 = 20*log10((A/sqrt(2))/rms1);
-sqnrK = 20*log10((A/sqrt(2))/rmsK);
+f = f(idx);
+E1 = E1(idx);
+EK = EK(idx);
 
-fprintf('RMS error (1 phase): %.4f LSB\n',rms1/step);
-fprintf('RMS error (8 phases): %.4f LSB\n',rmsK/step);
-fprintf('Error reduction: %.2f dB\n',suppression);
-fprintf('SQNR: %.2f -> %.2f dB\n',sqnr1,sqnrK);
+% Fourier coefficients
+fprintf('Computing Fourier coefficients...\n');
 
-% Quantization error FFT
-f = (0:N/2)'*Fs/N;
+theta = 2*pi*(0:L-1)'/L;
+x = A*sin(theta);
+g = step*round(x/step)-x;
 
-E1 = fft(q(:,1));
-EK = fft(qAvg);
+C = fft(g)/L;
+m = (-M:2:M)';
+c = C(mod(m,L)+1);
+G = double(mod(m-1,K)==0);
 
-dB1 = 20*log10(max(2*abs(E1(1:N/2+1))/(N*A),1e-15));
-dBK = 20*log10(max(2*abs(EK(1:N/2+1))/(N*A),1e-15));
+% Theoretical spectrum
+fprintf('Computing theoretical spectrum...\n');
 
-% Figure
-figure('Color','w','Position',[100 100 1100 420]);
-title('Quantization Error before and After Phase-Diversity')
+Q1 = zeros(size(f));
+QK = zeros(size(f));
 
-idx = t >= 25e-6 & t <= 25.4e-6;
-plot(t(idx)*1e6,q(idx,1)/step,'o-','LineWidth',1.4);
+h = waitbar(0,'Evaluating Fresnel integrals...');
+timer = tic;
+
+for n = 1:length(m)
+    a = m(n)*S;
+    b = m(n)*f0-f;
+
+    u0 = sqrt(2*abs(a))*b/a;
+    u1 = sqrt(2*abs(a))*(T+b/a);
+
+    H = exp(-1j*pi*b.^2/a)/sqrt(2*abs(a)).* ...
+        (fresnelc(u1)-fresnelc(u0) + ...
+        1j*sign(a)*(fresnels(u1)-fresnels(u0)));
+
+    Q1 = Q1 + c(n)*H;
+    QK = QK + c(n)*G(n)*H;
+
+    remaining = toc(timer)*(length(m)-n)/n;
+
+    waitbar(n/length(m),h,sprintf( ...
+        '%d/%d harmonics | %.1f s remaining', ...
+        n,length(m),remaining));
+
+    if mod(n,10)==0 || n==length(m)
+        fprintf('Harmonics: %d/%d, ETA: %.1f s\n', ...
+            n,length(m),remaining);
+    end
+end
+
+close(h);
+
+% Magnitude and suppression
+toDB = @(x) 20*log10(max(2*abs(x)/(T*A),1e-15));
+
+dB1 = toDB(E1);
+dBK = toDB(EK);
+
+Dsim = dB1-dBK;
+Dth = toDB(Q1)-toDB(QK);
+
+[~,i] = min(abs(f-fTarget));
+
+% Band-integrated suppression
+DbandSim = 10*log10(sum(abs(E1).^2)/sum(abs(EK).^2));
+DbandTh = 10*log10(sum(abs(Q1).^2)/sum(abs(QK).^2));
+
+% Results
+fprintf('\nResults at %.3f MHz:\n',f(i)/1e6);
+fprintf('Simulated suppression: %.3f dB\n',Dsim(i));
+fprintf('Predicted suppression: %.3f dB\n',Dth(i));
+fprintf('Prediction error: %.3f dB\n',abs(Dsim(i)-Dth(i)));
+
+fprintf('\nBand-integrated results:\n');
+fprintf('Simulated suppression: %.3f dB\n',DbandSim);
+fprintf('Predicted suppression: %.3f dB\n',DbandTh);
+fprintf('Prediction error: %.3f dB\n',abs(DbandSim-DbandTh));
+
+fprintf('\nTotal execution time: %.2f s\n',toc);
+
+% FFT comparison
+figure('Color','w','Position',[100 100 1000 450]);
+
+plot(f/1e6,dB1,'b','LineWidth',1.5);
 hold on;
-plot(t(idx)*1e6,qAvg(idx)/step,'s-','LineWidth',1.4);
-grid on;
-xlabel('Time (us)');
-ylabel('Quantization error (LSB)');
-legend('Single phase','8 phases');
+plot(f/1e6,dBK,'r','LineWidth',1.5);
 
-figure;
+% Expected suppression
+fi = f(i)/1e6;
+y1 = dB1(i);
+y2 = y1-Dth(i);
 
-plot(f/1e6,dB1,'LineWidth',1);
-title('FFT of Quantization Error Before and After Phase-Diversity')
-hold on;
-plot(f/1e6,dBK,'LineWidth',1);
+plot([fi fi],[y1 y2],'k--','LineWidth',2);
+
+plot(fi,y1,'ko','MarkerFaceColor','k', ...
+    'HandleVisibility','off');
+
+plot(fi,y2,'ko','MarkerFaceColor','w', ...
+    'HandleVisibility','off');
+
+text(fi+0.015,(y1+y2)/2, ...
+    sprintf('Predicted: %.2f dB\nSimulated: %.2f dB', ...
+    Dth(i),Dsim(i)), ...
+    'BackgroundColor','w','FontSize',11);
+
 grid on;
-xlim([0 12]);
+box on;
+
 xlabel('Frequency (MHz)');
-ylabel('Magnitude (dB relative to A/bin)');
-legend('Single phase','8 phases');
+ylabel('Magnitude (dBc/bin)');
 
+legend('Single phase',sprintf('%d phases',K), ...
+    'Predicted suppression','Location','best');
+
+xlim([9.2 9.8]);
+set(gca,'FontSize',12);
