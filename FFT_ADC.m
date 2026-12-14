@@ -1,165 +1,63 @@
-function FFT_ADC( ...
-    ADC_all, ADC_A, ADC_B, ADC_B_reference, ...
-    phase_set, adc_fs, c, S, ...
-    target_B_range, phase_error_std_deg)
 
-num_phases = length(phase_set);
+function H2_after = FFT_ADC( ...
+    ADC_all, phase_set, adc_fs, ...
+    c, S, target_range)
+
+M = length(phase_set);
 N = size(ADC_all, 2);
 
-w = hann(N).';
-w = w / mean(w);
+num_trials = size(ADC_all, 1)/M;
 
-Y_all = zeros(num_phases, N);
-Y_A = zeros(num_phases, N);
-Y_B = zeros(num_phases, N);
-Y_B_reference = zeros(num_phases, N);
+% ====================================================
+% FFT
+% ====================================================
 
-for k = 1:num_phases
+% Symmetric Hann window without zero padding
+w = hann(N, 'symmetric').';
 
-    Y_all(k, :) = fft(ADC_all(k, :) .* w);
-    Y_A(k, :) = fft(ADC_A(k, :) .* w);
-    Y_B(k, :) = fft(ADC_B(k, :) .* w);
-    Y_B_reference(k, :) = fft(ADC_B_reference(k, :) .* w);
+N_fft = N;
 
-end
+% FFT with coherent gain normalization
+Y = fft(ADC_all.*w, N_fft, 2)/sum(w);
 
-Y_A_before = Y_A(1, :);
+% ====================================================
+% Positive-frequency spectrum
+% ====================================================
 
-Y_all_after = zeros(1, N);
-Y_A_after = zeros(1, N);
-Y_B_after = zeros(1, N);
-Y_B_reference_after = zeros(1, N);
+positive = 1:(floor(N_fft/2)+1);
 
-for k = 1:num_phases
+Y = Y(:, positive);
 
-    correction = exp(1j * phase_set(k));
+f = (0:floor(N_fft/2))*adc_fs/N_fft;
 
-    Y_all_after = ...
-        Y_all_after + Y_all(k, :) * correction;
+range_axis = c*f/(2*S);
 
-    Y_A_after = ...
-        Y_A_after + Y_A(k, :) * correction;
+% ====================================================
+% Locate second harmonic
+% ====================================================
 
-    Y_B_after = ...
-        Y_B_after + Y_B(k, :) * correction;
+H2_range = 2*target_range;
 
-    Y_B_reference_after = ...
-        Y_B_reference_after ...
-        + Y_B_reference(k, :) * correction;
+[~, idx_H2] = min(abs( ...
+    range_axis - H2_range));
 
-end
+% Extract second harmonic from each capture
+H2 = Y(:, idx_H2);
 
-Y_all_after = Y_all_after / num_phases;
-Y_A_after = Y_A_after / num_phases;
-Y_B_after = Y_B_after / num_phases;
-Y_B_reference_after = Y_B_reference_after / num_phases;
+% Arrange phase states and Monte Carlo trials
+H2 = reshape(H2, M, num_trials);
 
-num_positive = floor(N/2) + 1;
+% ====================================================
+% Phase compensation
+% ====================================================
 
-Y_A_before = Y_A_before(1:num_positive);
-Y_all_after = Y_all_after(1:num_positive);
-Y_A_after = Y_A_after(1:num_positive);
-Y_B_after = Y_B_after(1:num_positive);
-Y_B_reference_after = Y_B_reference_after(1:num_positive);
+% Compensation based on intended phase states
+correction = exp(1j*phase_set(:).');
 
-f = (0:num_positive-1) * adc_fs / N;
-range_axis = c * f / (2*S);
+% ====================================================
+% Coherent averaging
+% ====================================================
 
-[~, target_bin] = ...
-    min(abs(range_axis - target_B_range));
-
-H2_before = abs(Y_A_before(target_bin));
-H2_after = abs(Y_A_after(target_bin));
-
-harmonic_suppression_db = ...
-    20*log10((H2_before + eps) / (H2_after + eps));
-
-B_phase_error = abs(Y_B_after(target_bin));
-B_reference = abs(Y_B_reference_after(target_bin));
-
-target_retention_db = ...
-    20*log10((B_phase_error + eps) / (B_reference + eps));
-
-AB_recovered = abs(Y_all_after(target_bin));
-
-recovery_error_db = ...
-    20*log10((AB_recovered + eps) / (B_reference + eps));
-
-figure;
-
-plot( ...
-    range_axis(2:end), ...
-    20*log10(abs(Y_A_before(2:end)) + eps), ...
-    'LineWidth', 1.2);
-
-hold on;
-
-plot( ...
-    range_axis(2:end), ...
-    20*log10(abs(Y_A_after(2:end)) + eps), ...
-    'LineWidth', 1.2);
-
-xlabel("Apparent Range (m)");
-ylabel("Magnitude (dB)");
-
-legend( ...
-    "Harmonic before cancellation", ...
-    "Harmonic after cancellation");
-
-title(sprintf( ...
-    "Harmonic Suppression with %.1f Degree Phase Error", ...
-    phase_error_std_deg));
-
-grid on;
-xlim([0 2]);
-
-figure;
-
-plot( ...
-    range_axis(2:end), ...
-    20*log10(abs(Y_all_after(2:end)) + eps), ...
-    'LineWidth', 1.2);
-
-hold on;
-
-plot( ...
-    range_axis(2:end), ...
-    20*log10(abs(Y_B_reference_after(2:end)) + eps), ...
-    '--', ...
-    'LineWidth', 1.2);
-
-xlabel("Apparent Range (m)");
-ylabel("Magnitude (dB)");
-
-legend( ...
-    "A + B after cancellation", ...
-    "Ideal-phase B reference");
-
-title(sprintf( ...
-    "Target Recovery with %.1f Degree Phase Error", ...
-    phase_error_std_deg));
-
-grid on;
-xlim([0 2]);
-
-fprintf("\n");
-fprintf("PHASE ERROR ANALYSIS\n");
-fprintf("--------------------\n");
-
-fprintf( ...
-    "Phase error std:       %.2f degrees\n", ...
-    phase_error_std_deg);
-
-fprintf( ...
-    "H2 suppression:        %.2f dB\n", ...
-    harmonic_suppression_db);
-
-fprintf( ...
-    "Real target retention: %.2f dB\n", ...
-    target_retention_db);
-
-fprintf( ...
-    "Recovered target error: %.2f dB\n", ...
-    recovery_error_db);
+H2_after = correction*H2/M;
 
 end
