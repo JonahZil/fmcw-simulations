@@ -1,177 +1,348 @@
+function FFT_ADC(ADC_all, ADC_ref, phase_set, ...
+    adc_fs, c, S, target_range, coeff, A)
 
-function FFT_ADC(ADC_all, ADC_ref, phase_set, adc_fs, c, S, target_range)
-
-    num_phases = size(ADC_all, 1);
+    M = size(ADC_all, 1);
     N = size(ADC_all, 2);
 
-    % Hann window
-    w = hann(N).';
-    w = w / mean(w);
+    % ====================================================
+    % FFT
+    % ====================================================
 
-    % FFT of nonlinear and linear-reference signals
-    Y_all = zeros(num_phases, N);
-    Y_ref = zeros(num_phases, N);
+    % Symmetric Hann window without zero padding
+    w = hann(N, 'symmetric').';
+    N_fft = N;
 
-    for k = 1:num_phases
-        Y_all(k, :) = fft(ADC_all(k, :) .* w);
-        Y_ref(k, :) = fft(ADC_ref(k, :) .* w);
-    end
+    Y = fft(ADC_all.*w, N_fft, 2)/sum(w);
+    Y_ref = fft(ADC_ref.*w, N_fft, 2)/sum(w);
 
-    % ========================================================
-    % Before phase diversity
-    % ========================================================
+    % Before phase cycling
+    Y_before = Y(1, :);
 
-    Y_before = Y_all(1, :);
-    Y_ref_before = Y_ref(1, :);
-
-    % ========================================================
     % Phase compensation and coherent averaging
-    % ========================================================
+    correction = exp(1j*phase_set(:).');
 
-    Y_after = zeros(1, N);
-    Y_ref_after = zeros(1, N);
+    Y_after = correction*Y/M;
+    Y_linear = correction*Y_ref/M;
 
-    for k = 1:num_phases
+    % Positive-frequency spectrum
+    positive = 1:(floor(N_fft/2)+1);
 
-        correction = exp(1j * phase_set(k));
+    Y_before = Y_before(positive);
+    Y_after = Y_after(positive);
+    Y_linear = Y_linear(positive);
 
-        Y_after = Y_after + Y_all(k, :) * correction;
-        Y_ref_after = Y_ref_after + Y_ref(k, :) * correction;
+    f = (0:floor(N_fft/2))*adc_fs/N_fft;
+    range_axis = c*f/(2*S);
+
+    % ====================================================
+    % Locate H1-H4
+    % ====================================================
+
+    harmonic_ranges = (1:4)*target_range;
+
+    idx = zeros(1, 4);
+
+    for n = 1:4
+
+        [~, idx(n)] = min(abs( ...
+            range_axis - harmonic_ranges(n)));
 
     end
 
-    Y_after = Y_after / num_phases;
-    Y_ref_after = Y_ref_after / num_phases;
+    % ====================================================
+    % Simulated performance
+    % ====================================================
 
-    % ========================================================
-    % Isolate nonlinear distortion
-    % ========================================================
+    % H1 amplitude change
+    H1_change = 20*log10( ...
+        abs(Y_after(idx(1)))/ ...
+        abs(Y_before(idx(1))));
 
-    D_before = Y_before - Y_ref_before;
-    D_after = Y_after - Y_ref_after;
+    % H2 suppression
+    H2_sim = 20*log10( ...
+        abs(Y_before(idx(2)))/ ...
+        abs(Y_after(idx(2))));
 
-    % ========================================================
-    % Positive-frequency spectrum
-    % ========================================================
+    % H3 weak-target recovery error
+    H3_sim = 20*log10( ...
+        abs(Y_after(idx(3)))/ ...
+        abs(Y_linear(idx(3))));
 
-    num_positive = floor(N/2) + 1;
+    % H4 amplitude change
+    H4_sim = 20*log10( ...
+        abs(Y_after(idx(4)))/ ...
+        abs(Y_before(idx(4))));
 
-    Y_before = Y_before(1:num_positive);
-    Y_after = Y_after(1:num_positive);
+    % ====================================================
+    % Theoretical predictions
+    % ====================================================
 
-    Y_ref_before = Y_ref_before(1:num_positive);
-    Y_ref_after = Y_ref_after(1:num_positive);
+    a1 = coeff(1);
+    a3 = coeff(3);
 
-    D_before = D_before(1:num_positive);
-    D_after = D_after(1:num_positive);
+    As = A(1);
+    Aw = A(2);
 
-    f = (0:num_positive-1) * adc_fs / N;
-    range_axis = c * f / (2*S);
+    % Predicted weak-target recovery error
+    H3_pred = 20*log10(abs( ...
+        1 + 3*a3*As^2/(2*a1) ...
+          + 3*a3*Aw^2/(4*a1)));
 
-    % ========================================================
-    % Locate fundamental and second harmonic
-    % ========================================================
+    % Predicted change of the isolated fourth harmonic
+    H4_pred = 0;
 
-    [~, idx_H1] = min(abs(range_axis - target_range));
-    [~, idx_H2] = min(abs(range_axis - 2*target_range));
-
-    % ========================================================
-    % Quantitative metrics
-    % ========================================================
-
-    % Second-harmonic suppression (isolated distortion)
-    H2_suppression_db = 20*log10( ...
-        (abs(D_before(idx_H2)) + eps) / ...
-        (abs(D_after(idx_H2)) + eps));
-
-    % Fundamental amplitude retention
-    H1_retention_db = 20*log10( ...
-        (abs(Y_after(idx_H1)) + eps) / ...
-        (abs(Y_before(idx_H1)) + eps));
-
-    % Fundamental phase change
-    H1_phase_error_deg = rad2deg( ...
-        angle(Y_after(idx_H1) * conj(Y_before(idx_H1))));
-
-    % H2 distortion relative to H1
-    H2_relative_before_db = 20*log10( ...
-        (abs(D_before(idx_H2)) + eps) / ...
-        (abs(Y_ref_before(idx_H1)) + eps));
-
-    H2_relative_after_db = 20*log10( ...
-        (abs(D_after(idx_H2)) + eps) / ...
-        (abs(Y_ref_after(idx_H1)) + eps));
-
-    % ========================================================
+    % ====================================================
     % Print results
-    % ========================================================
+    % ====================================================
 
-    fprintf('\n');
-    fprintf('PHASE-DIVERSITY PERFORMANCE\n');
-    fprintf('---------------------------\n');
+    fprintf('\nSIMULATION RESULTS\n');
+    fprintf('--------------------------------------\n');
 
-    fprintf('H1 range bin:         %.4f m\n', range_axis(idx_H1));
-    fprintf('H2 range bin:         %.4f m\n', range_axis(idx_H2));
+    fprintf('H1 amplitude change: %+.2f dB\n', ...
+        H1_change);
 
-    fprintf('H2 suppression:       %.2f dB\n', H2_suppression_db);
-    fprintf('H1 amplitude change:  %.4f dB\n', H1_retention_db);
-    fprintf('H1 phase change:      %.4f degrees\n', H1_phase_error_deg);
+    fprintf('\nH2 suppression: %.2f dB\n', ...
+        H2_sim);
 
-    fprintf('H2/H1 before:         %.2f dBc\n', H2_relative_before_db);
-    fprintf('H2/H1 after:          %.2f dBc\n', H2_relative_after_db);
+    fprintf('\nH3 recovery error:\n');
+    fprintf('Simulated: %+.2f dB\n', H3_sim);
+    fprintf('Predicted: %+.2f dB\n', H3_pred);
 
-    % ========================================================
-    % Original spectrum plot
-    % ========================================================
+    fprintf('\nH4 amplitude change:\n');
+    fprintf('Simulated: %+.2f dB\n', H4_sim);
+    fprintf('Predicted: %+.2f dB (isolated H4)\n', ...
+        H4_pred);
 
-    figure;
+    % ====================================================
+    % Normalize spectra relative to H1
+    % ====================================================
 
-    plot(range_axis(2:end), ...
-        20*log10(abs(Y_before(2:end)) + eps), ...
-        'LineWidth', 1.5);
+    reference = abs(Y_before(idx(1)));
 
-    hold on;
+    mag_before = 20*log10(max( ...
+        abs(Y_before)/reference, realmin));
 
-    plot(range_axis(2:end), ...
-        20*log10(abs(Y_after(2:end)) + eps), ...
-        'LineWidth', 1.5);
+    mag_after = 20*log10(max( ...
+        abs(Y_after)/reference, realmin));
 
-    xlabel("Apparent Range (m)");
-    ylabel("Magnitude (dB)");
+    % ====================================================
+    % Figure
+    % ====================================================
 
-    legend("Before phase cycling", ...
-           "After phase cycling");
-
-    title("Harmonic Cancellation Using Start-Phase Modulation");
-
-    grid on;
-    xlim([0 2]);
-
-    % ========================================================
-    % Isolated nonlinear distortion plot
-    % ========================================================
-
-    figure;
-
-    plot(range_axis(2:end), ...
-        20*log10(abs(D_before(2:end)) + eps), ...
-        'LineWidth', 1.5);
+    figure('Color', 'w', ...
+        'Position', [100, 100, 1200, 650]);
 
     hold on;
 
-    plot(range_axis(2:end), ...
-        20*log10(abs(D_after(2:end)) + eps), ...
-        'LineWidth', 1.5);
+    p1 = plot(range_axis, mag_before, ...
+        'Color', [0, 0.447, 0.698], ...
+        'LineWidth', 1.8);
 
-    xlabel("Apparent Range (m)");
-    ylabel("Distortion Magnitude (dB)");
+    p2 = plot(range_axis, mag_after, ...
+        'Color', [0.835, 0.369, 0], ...
+        'LineStyle', '--', ...
+        'LineWidth', 1.8);
 
-    legend("Distortion before cancellation", ...
-           "Distortion after cancellation");
+    % ====================================================
+    % H1: Strong target
+    % ====================================================
 
-    title("Isolated Nonlinear Distortion");
+    r = range_axis(idx(1));
+    y_peak = mag_before(idx(1));
+
+    text(r, y_peak+2, ...
+        {'H_1', 'Strong target, Unchanged'}, ...
+        'HorizontalAlignment', 'center', ...
+        'VerticalAlignment', 'bottom', ...
+        'FontSize', 20);
+
+    % ====================================================
+    % H2: Harmonic suppression
+    % ====================================================
+
+    r = range_axis(idx(2));
+
+    y_top = mag_before(idx(2));
+    y_bottom = mag_after(idx(2));
+
+    % Arrow directly at harmonic frequency
+    suppression_arrow(r, y_top, y_bottom);
+
+    % Annotation position
+    x_text = r + 0.12;
+    y_text = y_top + 12;
+
+    % Leader line starting near top of arrow
+    y_anchor = y_top - 0.15*(y_top-y_bottom);
+
+    plot([r, x_text-0.015], ...
+         [y_anchor, y_text], ...
+         'k-', ...
+         'LineWidth', 0.8, ...
+         'HandleVisibility', 'off');
+
+    text(x_text, y_text, ...
+        {'H_2', ...
+         sprintf('Suppression: %.1f dB', H2_sim)}, ...
+        'HorizontalAlignment', 'center', ...
+        'VerticalAlignment', 'bottom', ...
+        'FontSize', 20);
+
+    % ====================================================
+    % H3: Weak-target recovery
+    % ====================================================
+
+    r = range_axis(idx(3));
+
+    y_top = mag_before(idx(3));
+    y_bottom = mag_after(idx(3));
+
+    % Arrow directly at harmonic frequency
+    suppression_arrow(r, y_top, y_bottom);
+
+    % Annotation position
+    x_text = r + 0.10;
+    y_text = y_top + 14;
+
+    % Leader line from arrow
+    y_anchor = (y_top+y_bottom)/2;
+
+    plot([r, x_text-0.015], ...
+         [y_anchor, y_text], ...
+         'k-', ...
+         'LineWidth', 0.8, ...
+         'HandleVisibility', 'off');
+
+    text(x_text, y_text, ...
+        {'H_3: Weak target recovered', ...
+         sprintf('Sim. error: %+.2f dB', H3_sim), ...
+         sprintf('Pred. error: %+.2f dB', H3_pred)}, ...
+        'HorizontalAlignment', 'left', ...
+        'VerticalAlignment', 'bottom', ...
+        'FontSize', 20);
+
+    % ====================================================
+    % H4: Preserved harmonic
+    % ====================================================
+
+    r = range_axis(idx(4));
+
+    y_peak = max( ...
+        mag_before(idx(4)), ...
+        mag_after(idx(4)));
+
+    % Annotation positioned to the left of H4
+    x_text = r - 0.12;
+    y_text = y_peak + 6;
+
+    % Leader line from harmonic peak
+    plot([r, x_text+0.015], ...
+         [y_peak, y_text], ...
+         'k-', ...
+         'LineWidth', 0.8, ...
+         'HandleVisibility', 'off');
+
+    text(x_text, y_text, ...
+        {'H_4: Preserved', ...
+         sprintf('Sim: %+.2f dB', H4_sim), ...
+         sprintf('Pred: %.0f dB', H4_pred)}, ...
+        'HorizontalAlignment', 'right', ...
+        'VerticalAlignment', 'bottom', ...
+        'FontSize', 20);
+
+    % ====================================================
+    % Axis formatting
+    % ====================================================
+
+    xlabel('Apparent range (m)', ...
+        'FontSize', 20);
+
+    ylabel('Normalized magnitude (dB)', ...
+        'FontSize', 20);
+
+    xlim([0.3, 2.5]);
+
+    % Automatically accommodate H2 suppression
+    y_min = min(-120, ...
+        20*floor((mag_after(idx(2))-10)/20));
+
+    ylim([y_min, 25]);
+
+    xticks(0.3:0.2:2.5);
+    yticks(y_min:20:20);
+
+    % ====================================================
+    % Legend
+    % ====================================================
+
+    legend([p1, p2], ...
+        {'Before phase cycling', ...
+         'After phase cycling (3 Phase States)'}, ...
+        'Location', 'northoutside', ...
+        'Orientation', 'horizontal', ...
+        'FontSize', 20, ...
+        'TextColor', 'k', ...
+        'Box', 'off');
+
+    % ====================================================
+    % Figure appearance
+    % ====================================================
+
+    set(gca, ...
+        'Color', 'w', ...
+        'XColor', 'k', ...
+        'YColor', 'k', ...
+        'FontName', 'Arial', ...
+        'FontSize', 20, ...
+        'LineWidth', 1, ...
+        'TickDir', 'out', ...
+        'GridColor', [0.3, 0.3, 0.3], ...
+        'GridAlpha', 0.12, ...
+        'Layer', 'top');
+
+    % Apply Arial to all figure elements
+    set(findall(gcf, '-property', 'FontName'), ...
+        'FontName', 'Arial');
+
+    set(findall(gcf, 'Type', 'text'), ...
+        'Color', 'k');
 
     grid on;
-    xlim([0 2]);
+    box on;
+
+end
+
+% ========================================================
+% Draw suppression arrow
+% ========================================================
+
+function suppression_arrow(r, y_top, y_bottom)
+
+    % Arrowhead dimensions
+    head_width = 0.008;
+    head_height = min(2.5, ...
+        0.2*abs(y_top-y_bottom));
+
+    % Vertical arrow shaft
+    plot([r, r], [y_bottom, y_top], ...
+        'k-', ...
+        'LineWidth', 0.9, ...
+        'HandleVisibility', 'off');
+
+    % Thin, open upper arrowhead
+    plot([r-head_width, r, r+head_width], ...
+         [y_top-head_height, y_top, ...
+          y_top-head_height], ...
+         'k-', ...
+         'LineWidth', 0.8, ...
+         'HandleVisibility', 'off');
+
+    % Thin, open lower arrowhead
+    plot([r-head_width, r, r+head_width], ...
+         [y_bottom+head_height, y_bottom, ...
+          y_bottom+head_height], ...
+         'k-', ...
+         'LineWidth', 0.8, ...
+         'HandleVisibility', 'off');
 
 end

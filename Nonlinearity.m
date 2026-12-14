@@ -1,5 +1,13 @@
-function y = Nonlinearity(x, a1, a2)
+function y = Nonlinearity(x, coeff)
 
-    y = a1*x + a2*x.^2;
+    N = length(coeff);
+
+    y = zeros(size(x));
+
+    for n = 1:N
+
+        y = y + coeff(n)*x.^n;
+
+    end
 
 end
